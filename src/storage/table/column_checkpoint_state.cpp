@@ -194,6 +194,7 @@ void ColumnCheckpointState::FlushSegment(unique_ptr<ColumnSegment> segment, idx_
 
 void ColumnCheckpointState::WriteDataPointers(RowGroupWriter &writer, Serializer &serializer) {
 	writer.WriteColumnDataPointers(*this, serializer);
+	column_data.SerializeSketches(serializer);
 }
 
 } // namespace duckdb

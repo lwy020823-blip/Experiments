@@ -147,6 +147,8 @@ public:
 
 	virtual void CheckpointScan(ColumnSegment &segment, ColumnScanState &state, idx_t row_group_start, idx_t count,
 	                            Vector &scan_vector);
+	void SerializeSketches(Serializer &serializer);
+	void DeserializeSketches(Deserializer &deserializer);
 
 	virtual void DeserializeColumn(Deserializer &deserializer, BaseStatistics &target_stats);
 	static shared_ptr<ColumnData> Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,

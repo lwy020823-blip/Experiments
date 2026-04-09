@@ -22,20 +22,42 @@ First, compile the project.
 make release (or debug)
 ```
 
-Second, generate workloads and column sketches for columns involved in TPC-H Q6. This step takes a few minutes, (mainly) depending on your CPU HZ number.
+Second, generate workloads and column sketches for columns involved in TPC-H Q6. This step takes a few minutes, mainly depending on your CPU HZ number.
+
+If you want the generated TPC-H data to persist across runs, open DuckDB with a database file instead of the default
+in-memory session. For example:
+
+```sh
+./build/release/duckdb tpch_sf10.duckdb
+```
+
+On the first run, load the TPC-H extension and generate the data:
 
 ```duckdb
+load './build/release/extension/tpch/tpch.duckdb_extension';
 set threads to 1;
 call dbgen(sf=10);
 ```
 
+On later runs, reopen the same `tpch_sf10.duckdb` file, load the TPC-H extension again, and directly execute
+`pragma tpch(6);` without running `dbgen` again.
+
 Run the TPC-H Q6 using column sketches.
 
 ```duckdb
+load './build/release/extension/tpch/tpch.duckdb_extension';
 pragma tpch(6);
 ```
 
-Note that the above `dbgen` command generates column sketches for columns involved in TPC-H Q6 automatically. If you want to building sketches for other query columns, you can update src/storage/local_storage.cpp:LocalStorage::Append().
+Note that the above `dbgen` command generates column sketches for columns involved in TPC-H Q6 automatically during the
+initial load. When the same database file is reopened later, the relevant sketches are restored automatically from the
+persisted database metadata, so no manual sketch-building step or repeated `dbgen` call is required. If you want to
+build sketches for other query columns, you can update `src/storage/local_storage.cpp:LocalStorage::Append()`.
+
+Compatibility note: this branch uses direct sketch-state restore only. Legacy sketch metadata fallback is removed.
+Old database files that only contain the previous sketch format are not supported and may fail to load with a
+"Missing direct ... sketch state" error. Regenerate those databases (e.g., create a new DB file and run `dbgen`)
+to store the new sketch metadata format.
 
 ---
 

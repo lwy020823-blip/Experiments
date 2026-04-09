@@ -15,10 +15,56 @@
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/read_stream.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/storage/statistics/column_sketch.hpp"
 
 namespace duckdb {
+
+static bool ShouldPersistSketches(ColumnData &column_data) {
+	if (column_data.parent) {
+		return false;
+	}
+	if (column_data.GetTableInfo().GetTableName() != "lineitem") {
+		return false;
+	}
+	switch (column_data.column_index) {
+	case 4:
+	case 5:
+	case 6:
+	case 7:
+	case 10:
+		break;
+	default:
+		return false;
+	}
+	switch (column_data.type.InternalType()) {
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32:
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64:
+		return true;
+	default:
+		return false;
+	}
+}
+
+template <class SketchType>
+static void AppendDeserializedSketchState(ColumnData &column_data, const vector<SketchType> &base_data,
+                                          const vector<uint8_t> &sketch_data,
+                                          const vector<SketchType> &endpoints_data, idx_t num_codes,
+                                          bool need_check_base, SketchType min_data, SketchType max_data) {
+	auto sketch = std::make_shared<ColumnSketchWrapper<SketchType, uint8_t>>(
+	    base_data, sketch_data, endpoints_data, UnsafeNumericCast<size_t>(num_codes), need_check_base, min_data,
+	    max_data);
+	column_data.segment_sketches.push_back(sketch->Copy());
+	ManagedSelection msel(base_data.size());
+	msel.Selection().Initialize(nullptr);
+	msel.SetCount(base_data.size());
+	column_data.vector_sels.push_back(msel);
+}
 
 ColumnData::ColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t column_index, idx_t start_row,
                        LogicalType type_p, optional_ptr<ColumnData> parent)
@@ -499,6 +545,177 @@ void ColumnData::CheckpointScan(ColumnSegment &segment, ColumnScanState &state, 
 	}
 }
 
+void ColumnData::SerializeSketches(Serializer &serializer) {
+	if (!ShouldPersistSketches(*this) || !is_sketched) {
+		serializer.WritePropertyWithDefault<bool>(110, "has_sketches", false, false);
+		return;
+	}
+	serializer.WriteProperty(110, "has_sketches", true);
+	switch (type.InternalType()) {
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32: {
+		vector<vector<uint32_t>> base_data_list;
+		vector<vector<uint8_t>> sketch_code_list;
+		vector<vector<uint32_t>> endpoint_list;
+		vector<idx_t> num_codes_list;
+		vector<uint8_t> need_check_base_list;
+		vector<uint32_t> min_data_list;
+		vector<uint32_t> max_data_list;
+		base_data_list.reserve(segment_sketches.size());
+		sketch_code_list.reserve(segment_sketches.size());
+		endpoint_list.reserve(segment_sketches.size());
+		num_codes_list.reserve(segment_sketches.size());
+		need_check_base_list.reserve(segment_sketches.size());
+		min_data_list.reserve(segment_sketches.size());
+		max_data_list.reserve(segment_sketches.size());
+		for (auto &segment_sketch : segment_sketches) {
+			auto *sketch = dynamic_cast<ColumnSketchWrapper<uint32_t, uint8_t> *>(segment_sketch.get());
+			if (!sketch) {
+				throw InternalException("Unexpected sketch type for column %llu", column_index);
+			}
+			auto &base_data = sketch->impl.GetBaseData();
+			auto &sketch_code = sketch->impl.GetSketchColumn();
+			auto &endpoints = sketch->impl.GetEndpoints();
+			base_data_list.emplace_back(base_data.begin(), base_data.end());
+			sketch_code_list.emplace_back(sketch_code.begin(), sketch_code.end());
+			endpoint_list.emplace_back(endpoints.begin(), endpoints.end());
+			num_codes_list.push_back(UnsafeNumericCast<idx_t>(sketch->impl.GetNumCodes()));
+			need_check_base_list.push_back(sketch->impl.GetNeedCheckBase() ? 1 : 0);
+			min_data_list.push_back(sketch->impl.GetMinData());
+			max_data_list.push_back(sketch->impl.GetMaxData());
+		}
+		serializer.WriteProperty(113, "sketch_state_u32_base_data", base_data_list);
+		serializer.WriteProperty(114, "sketch_state_u32_codes", sketch_code_list);
+		serializer.WriteProperty(115, "sketch_state_u32_endpoints", endpoint_list);
+		serializer.WriteProperty(116, "sketch_state_u32_num_codes", num_codes_list);
+		serializer.WriteProperty(117, "sketch_state_u32_need_check_base", need_check_base_list);
+		serializer.WriteProperty(118, "sketch_state_u32_min", min_data_list);
+		serializer.WriteProperty(119, "sketch_state_u32_max", max_data_list);
+		break;
+	}
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64: {
+		vector<vector<uint64_t>> base_data_list;
+		vector<vector<uint8_t>> sketch_code_list;
+		vector<vector<uint64_t>> endpoint_list;
+		vector<idx_t> num_codes_list;
+		vector<uint8_t> need_check_base_list;
+		vector<uint64_t> min_data_list;
+		vector<uint64_t> max_data_list;
+		base_data_list.reserve(segment_sketches.size());
+		sketch_code_list.reserve(segment_sketches.size());
+		endpoint_list.reserve(segment_sketches.size());
+		num_codes_list.reserve(segment_sketches.size());
+		need_check_base_list.reserve(segment_sketches.size());
+		min_data_list.reserve(segment_sketches.size());
+		max_data_list.reserve(segment_sketches.size());
+		for (auto &segment_sketch : segment_sketches) {
+			auto *sketch = dynamic_cast<ColumnSketchWrapper<uint64_t, uint8_t> *>(segment_sketch.get());
+			if (!sketch) {
+				throw InternalException("Unexpected sketch type for column %llu", column_index);
+			}
+			auto &base_data = sketch->impl.GetBaseData();
+			auto &sketch_code = sketch->impl.GetSketchColumn();
+			auto &endpoints = sketch->impl.GetEndpoints();
+			base_data_list.emplace_back(base_data.begin(), base_data.end());
+			sketch_code_list.emplace_back(sketch_code.begin(), sketch_code.end());
+			endpoint_list.emplace_back(endpoints.begin(), endpoints.end());
+			num_codes_list.push_back(UnsafeNumericCast<idx_t>(sketch->impl.GetNumCodes()));
+			need_check_base_list.push_back(sketch->impl.GetNeedCheckBase() ? 1 : 0);
+			min_data_list.push_back(sketch->impl.GetMinData());
+			max_data_list.push_back(sketch->impl.GetMaxData());
+		}
+		serializer.WriteProperty(120, "sketch_state_u64_base_data", base_data_list);
+		serializer.WriteProperty(121, "sketch_state_u64_codes", sketch_code_list);
+		serializer.WriteProperty(122, "sketch_state_u64_endpoints", endpoint_list);
+		serializer.WriteProperty(123, "sketch_state_u64_num_codes", num_codes_list);
+		serializer.WriteProperty(124, "sketch_state_u64_need_check_base", need_check_base_list);
+		serializer.WriteProperty(125, "sketch_state_u64_min", min_data_list);
+		serializer.WriteProperty(126, "sketch_state_u64_max", max_data_list);
+		break;
+	}
+	default:
+		throw InternalException("Unsupported sketch serialization type for column %llu", column_index);
+	}
+}
+
+void ColumnData::DeserializeSketches(Deserializer &deserializer) {
+	is_sketched = deserializer.ReadPropertyWithDefault<bool>(110, "has_sketches", false);
+	if (!is_sketched) {
+		return;
+	}
+	segment_sketches.clear();
+	vector_sels.clear();
+	switch (type.InternalType()) {
+	case PhysicalType::INT32:
+	case PhysicalType::UINT32: {
+		auto base_data_state =
+		    deserializer.ReadPropertyWithDefault<vector<vector<uint32_t>>>(113, "sketch_state_u32_base_data");
+		if (!base_data_state.empty()) {
+			auto sketch_code_state =
+			    deserializer.ReadPropertyWithDefault<vector<vector<uint8_t>>>(114, "sketch_state_u32_codes");
+			auto endpoint_state =
+			    deserializer.ReadPropertyWithDefault<vector<vector<uint32_t>>>(115, "sketch_state_u32_endpoints");
+			auto num_codes_state =
+			    deserializer.ReadPropertyWithDefault<vector<idx_t>>(116, "sketch_state_u32_num_codes");
+			auto need_check_base_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint8_t>>(117, "sketch_state_u32_need_check_base");
+			auto min_data_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint32_t>>(118, "sketch_state_u32_min");
+			auto max_data_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint32_t>>(119, "sketch_state_u32_max");
+			auto sketch_count = base_data_state.size();
+			if (sketch_code_state.size() != sketch_count || endpoint_state.size() != sketch_count ||
+			    num_codes_state.size() != sketch_count || need_check_base_state.size() != sketch_count ||
+			    min_data_state.size() != sketch_count || max_data_state.size() != sketch_count) {
+				throw InternalException("Corrupted sketch state for column %llu", column_index);
+			}
+			for (idx_t i = 0; i < sketch_count; i++) {
+				AppendDeserializedSketchState<uint32_t>(
+				    *this, base_data_state[i], sketch_code_state[i], endpoint_state[i], num_codes_state[i],
+				    need_check_base_state[i] != 0, min_data_state[i], max_data_state[i]);
+			}
+			break;
+		}
+		throw InternalException("Missing direct u32 sketch state for column %llu", column_index);
+	}
+	case PhysicalType::INT64:
+	case PhysicalType::UINT64: {
+		auto base_data_state =
+		    deserializer.ReadPropertyWithDefault<vector<vector<uint64_t>>>(120, "sketch_state_u64_base_data");
+		if (!base_data_state.empty()) {
+			auto sketch_code_state =
+			    deserializer.ReadPropertyWithDefault<vector<vector<uint8_t>>>(121, "sketch_state_u64_codes");
+			auto endpoint_state =
+			    deserializer.ReadPropertyWithDefault<vector<vector<uint64_t>>>(122, "sketch_state_u64_endpoints");
+			auto num_codes_state =
+			    deserializer.ReadPropertyWithDefault<vector<idx_t>>(123, "sketch_state_u64_num_codes");
+			auto need_check_base_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint8_t>>(124, "sketch_state_u64_need_check_base");
+			auto min_data_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint64_t>>(125, "sketch_state_u64_min");
+			auto max_data_state =
+			    deserializer.ReadPropertyWithDefault<vector<uint64_t>>(126, "sketch_state_u64_max");
+			auto sketch_count = base_data_state.size();
+			if (sketch_code_state.size() != sketch_count || endpoint_state.size() != sketch_count ||
+			    num_codes_state.size() != sketch_count || need_check_base_state.size() != sketch_count ||
+			    min_data_state.size() != sketch_count || max_data_state.size() != sketch_count) {
+				throw InternalException("Corrupted sketch state for column %llu", column_index);
+			}
+			for (idx_t i = 0; i < sketch_count; i++) {
+				AppendDeserializedSketchState<uint64_t>(
+				    *this, base_data_state[i], sketch_code_state[i], endpoint_state[i], num_codes_state[i],
+				    need_check_base_state[i] != 0, min_data_state[i], max_data_state[i]);
+			}
+			break;
+		}
+		throw InternalException("Missing direct u64 sketch state for column %llu", column_index);
+	}
+	default:
+		throw InternalException("Unsupported sketch deserialization type for column %llu", column_index);
+	}
+}
+
 unique_ptr<ColumnCheckpointState> ColumnData::Checkpoint(RowGroup &row_group, ColumnCheckpointInfo &checkpoint_info) {
 	// scan the segments of the column data
 	// set up the checkpoint state
@@ -552,6 +769,7 @@ void ColumnData::DeserializeColumn(Deserializer &deserializer, BaseStatistics &t
 
 		data.AppendSegment(std::move(segment));
 	}
+	DeserializeSketches(deserializer);
 }
 
 shared_ptr<ColumnData> ColumnData::Deserialize(BlockManager &block_manager, DataTableInfo &info, idx_t column_index,

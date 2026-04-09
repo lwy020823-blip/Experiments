@@ -32,11 +32,17 @@ private:
 
 public:
     ColumnSketch(const std::vector<BaseType>& base_data);
+    ColumnSketch(const std::vector<BaseType> &base_data, const std::vector<CodeType> &sketch,
+                 const std::vector<BaseType> &endpoints, size_t num_codes, bool need_check_base, BaseType min_data,
+                 BaseType max_data);
     
     const std::vector<CodeType> &GetSketchColumn() const { return sketch_; }
     const std::vector<BaseType> &GetBaseData() const { return base_data_; }
     const std::vector<BaseType> &GetEndpoints() const { return endpoints_; }
     size_t GetNumCodes() const { return num_codes_; }
+    bool GetNeedCheckBase() const { return need_check_base; }
+    BaseType GetMinData() const { return min_data_; }
+    BaseType GetMaxData() const { return max_data_; }
 
     std::vector<uint32_t> evaluate_less_than_CPU(BaseType x) const;
     std::vector<uint32_t> evaluate_less_than_AVX2(BaseType x) const;
@@ -63,6 +69,18 @@ ColumnSketch<BaseType, CodeType>::ColumnSketch(const std::vector<BaseType>& base
 
     // std::cout << "Build sketches for array of size " << base_data_.size() << " using " << num_codes_ << 
     //         " codes." << std::endl;
+}
+
+template<typename BaseType, typename CodeType>
+ColumnSketch<BaseType, CodeType>::ColumnSketch(const std::vector<BaseType> &base_data,
+                                                const std::vector<CodeType> &sketch,
+                                                const std::vector<BaseType> &endpoints, size_t num_codes,
+                                                bool need_check_base, BaseType min_data, BaseType max_data)
+    : base_data_(base_data), sketch_(sketch), endpoints_(endpoints), num_codes_(num_codes),
+      need_check_base(need_check_base), min_data_(min_data), max_data_(max_data) {
+    if (base_data_.size() != sketch_.size()) {
+        throw std::invalid_argument("ColumnSketch restore: base_data and sketch size mismatch");
+    }
 }
 
 template<typename BaseType, typename CodeType>
@@ -597,6 +615,11 @@ template<typename BaseType, typename CodeType>
 struct ColumnSketchWrapper : public BaseColumnSketch {
     ColumnSketch<BaseType, CodeType> impl;
     explicit ColumnSketchWrapper(const std::vector<BaseType>& data) : impl(data) {}
+    ColumnSketchWrapper(const std::vector<BaseType> &base_data, const std::vector<CodeType> &sketch,
+                        const std::vector<BaseType> &endpoints, size_t num_codes, bool need_check_base,
+                        BaseType min_data, BaseType max_data)
+        : impl(base_data, sketch, endpoints, num_codes, need_check_base, min_data, max_data) {
+    }
 
     std::shared_ptr<BaseColumnSketch> Copy() const override {
         return std::make_shared<ColumnSketchWrapper<BaseType, CodeType>>(*this);

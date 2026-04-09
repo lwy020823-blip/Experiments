@@ -500,10 +500,13 @@ void RowGroup::TemplatedScan(TransactionData transaction, CollectionScanState &s
 		idx_t current_row = state.vector_index * STANDARD_VECTOR_SIZE;
 		auto max_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.max_row_group_row - current_row);
 
-		bool can_sketch = true;
+			bool can_sketch = true;
 		//! first check the zonemap if we have to scan this partition
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
+			if (column == COLUMN_IDENTIFIER_ROW_ID) {
+				continue;
+			}
 			auto &col_data = GetColumn(column);
 			if(!col_data.is_sketched) {
 				can_sketch = false;
